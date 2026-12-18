@@ -226,6 +226,10 @@ PYTHONPATH=. python scripts/evaluate.py --config configs/full_finetune.yaml
   **Re-run with:** open `notebooks/colab_train.ipynb` in Colab (GPU runtime), `CONFIG =
   "configs/full_finetune.yaml"`, `Runtime > Run all`. Checkpoints stay gitignored (Colab session
   storage only) — download manually if you need to keep one past the session.
+- **Re-run needed for Step 4 (found in the December 2026 review):** the committed `full_finetune` result was
+  trained with bf16 weights (no fp32 master copy), where most AdamW updates at lr 2e-5 round away, so it
+  under-states full fine-tuning. Full fine-tuning now keeps fp32 master weights (mixed precision only in the
+  matmuls); re-run Step 4 before comparing any LoRA run against it.
 - **Step 5:** LoRA rank sweep [4, 8, 16, 32] — pending. The first rank-8 attempt hit a CUDA
   out-of-memory error at step 22/471; every config now uses the batch split proven safe in Step 4
   (per-device batch 4 × 4 accumulation steps = effective batch 16, so the budget is unchanged).

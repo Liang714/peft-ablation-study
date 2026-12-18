@@ -26,20 +26,23 @@ def peft_init(value: bool | str) -> bool | str:
 
 
 def weight_dtype_for_training(method: str, compute_dtype):
-    """The dtype to load trainable weights in.
+    """The dtype to load trainable weights in: fp32 master weights for full fine-tuning.
 
-    fp16 mixed precision (the only option on a T4) needs fp32 master weights: the GradScaler
-    refuses to unscale fp16 gradients ("Attempting to unscale FP16 gradients"), so a full
-    fine-tune loaded in fp16 crashes at the first optimizer step. Full fine-tuning on fp16
-    hardware therefore loads fp32 weights and lets autocast run the matmuls in fp16
-    (0.5B params: 2 GB weights + 4 GB Adam state, which fits a 16 GB T4).
+    Mixed precision means fp32 weights with fp16/bf16 matmuls (autocast). Loading the weights
+    themselves in half precision is a different, worse recipe:
+      - fp16 weights + fp16 AMP (T4) crash at the first optimizer step: the GradScaler refuses
+        to unscale fp16 gradients ("Attempting to unscale FP16 gradients").
+      - bf16 weights + bf16 AMP (L4/A100) run, but bf16 keeps only 8 mantissa bits: an AdamW
+        step of about lr = 2e-5 on a weight of about 0.02 is ~1e-3 of the weight, below bf16's
+        resolution (2^-8 = 0.004), so most updates round away and full fine-tuning is
+        under-trained. That biases the whole study in favour of LoRA.
+    0.5B params in fp32: 2 GB weights + 4 GB Adam state + 2 GB grads, which fits a 16 GB T4.
     LoRA/QLoRA keep the frozen base in the compute dtype: peft creates the trainable adapter
-    weights in fp32 on its own (autocast_adapter_dtype=True), so there is nothing to unscale.
-    bf16 hardware keeps bf16 weights, as before.
+    weights in fp32 on its own (autocast_adapter_dtype=True), so they already have fp32 masters.
     """
     import torch
 
-    if method == "full_finetune" and compute_dtype == torch.float16:
+    if method == "full_finetune" and compute_dtype in (torch.float16, torch.bfloat16):
         return torch.float32
     return compute_dtype
 

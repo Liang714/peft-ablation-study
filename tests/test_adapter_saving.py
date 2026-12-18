@@ -93,9 +93,18 @@ def test_plain_lora_and_dora_need_no_conversion():
     assert not needs_weight_conversion(full)
 
 
-def test_full_finetune_on_fp16_hardware_keeps_fp32_master_weights():
-    """fp16 weights + fp16 AMP crash at the first step ("Attempting to unscale FP16 gradients")."""
+def test_full_finetune_keeps_fp32_master_weights():
+    """fp16 weights crash under AMP; bf16 weights silently round small updates away."""
     assert weight_dtype_for_training("full_finetune", torch.float16) is torch.float32
-    assert weight_dtype_for_training("full_finetune", torch.bfloat16) is torch.bfloat16
+    assert weight_dtype_for_training("full_finetune", torch.bfloat16) is torch.float32
+    assert weight_dtype_for_training("full_finetune", torch.float32) is torch.float32
     assert weight_dtype_for_training("lora", torch.float16) is torch.float16
     assert weight_dtype_for_training("qlora", torch.float16) is torch.float16
+    assert weight_dtype_for_training("lora", torch.bfloat16) is torch.bfloat16
+
+
+def test_bf16_really_rounds_away_a_typical_full_finetune_update():
+    """The reason for fp32 master weights, shown on numbers."""
+    w = torch.tensor(0.02, dtype=torch.bfloat16)
+    assert (w + 2e-5) == w  # the update is lost in bf16
+    assert (w.float() + 2e-5) != w.float()  # and kept in fp32
