@@ -108,3 +108,14 @@ def test_bf16_really_rounds_away_a_typical_full_finetune_update():
     w = torch.tensor(0.02, dtype=torch.bfloat16)
     assert (w + 2e-5) == w  # the update is lost in bf16
     assert (w.float() + 2e-5) != w.float()  # and kept in fp32
+
+
+@pytest.mark.parametrize("capability,expected", [((7, 5), "float16"), ((8, 0), "bfloat16"), ((8, 9), "bfloat16")])
+def test_resolve_dtype_asks_the_hardware_not_the_emulation_flag(monkeypatch, capability, expected):
+    """A T4 (7.5) must get fp16 even though torch reports emulated bf16 as 'supported'."""
+    from src.models import loader
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    assert loader.resolve_dtype("cuda") is getattr(torch, expected)
+    assert loader.resolve_dtype("cpu") is torch.float32
