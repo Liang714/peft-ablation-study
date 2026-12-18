@@ -144,6 +144,7 @@ def run_training(cfg: ExperimentConfig, max_steps_override: int | None = None) -
         "n_train_examples": len(train_ds),
         "n_val_examples": len(val_ds),
         "seed": cfg.seed,
+        "learning_rate": cfg.training.learning_rate,
         "adapter": None if method_is_full(cfg) else {
             "variant": cfg.lora.variant,
             "r": cfg.lora.r,

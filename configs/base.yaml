@@ -39,8 +39,11 @@ compute_budget:
 # fine-tuning run (not just once at the end — see Step 7).
 forgetting_eval:
   benchmark: "cais/mmlu"
-  sample_size: 150
-  sampling_strategy: "stratified_all_subjects"   # ~2-3 questions per subject across all 57
+  # 1,000, not 150: at n=150 a single run's 95% interval is about +/-8 points, so the 1-3 point
+  # forgetting effects reported in the literature could not be seen. Scoring is one forward pass
+  # per question (letter logits), so 1,000 questions take a few minutes on a T4.
+  sample_size: 1000
+  sampling_strategy: "stratified_all_subjects"   # ~17-18 questions per subject across all 57
   seed: 42
 
 evaluation:

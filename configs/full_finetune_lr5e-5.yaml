@@ -1,0 +1,21 @@
+# Learning-rate sweep (2.5x the default rate of full_finetune.yaml). One fixed rate per method can decide a
+# full-fine-tuning vs LoRA comparison by itself (Biderman et al., TMLR 2024, tune it per method),
+# so each method is run at three rates and compared at its best rate ON THE VALIDATION SPLIT
+# (scripts/aggregate_results.py picks by val_loss; the test split is never used to choose).
+
+# Full fine-tuning baseline — every parameter trainable, no adapters,
+# no quantization. Most memory-hungry run; this is what sized the base model.
+
+run_name: "full_finetune_lr5e-5"
+
+training:
+  method: "full_finetune"
+  learning_rate: 5.0e-5
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+
+lora:
+  enabled: false
+
+quantization:
+  enabled: false
