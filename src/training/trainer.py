@@ -14,7 +14,7 @@ from src.data.io import load_jsonl
 from src.training.budget import compute_max_steps
 from src.training.collator import sft_data_collator
 from src.training.dataset import build_tokenized_dataset
-from src.training.model_setup import build_model_for_training
+from src.training.model_setup import build_model_for_training, count_parameters
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,7 @@ def run_training(cfg: ExperimentConfig, max_steps_override: int | None = None) -
     val_ds = build_tokenized_dataset(val_examples, tokenizer, cfg.model.max_seq_len)
 
     model, device, dtype = build_model_for_training(cfg)
+    param_counts = count_parameters(model)
 
     max_steps, epochs_equivalent = compute_max_steps(cfg, len(train_ds))
     if max_steps_override is not None:
@@ -136,4 +137,20 @@ def run_training(cfg: ExperimentConfig, max_steps_override: int | None = None) -
         "val_loss": eval_metrics.get("eval_loss"),
         "n_train_examples": len(train_ds),
         "n_val_examples": len(val_ds),
+        "seed": cfg.seed,
+        "adapter": None if method_is_full(cfg) else {
+            "variant": cfg.lora.variant,
+            "r": cfg.lora.r,
+            "alpha": cfg.lora.alpha,
+            "scaling": cfg.lora.scaling,
+            "target_modules": cfg.lora.target_modules,
+        },
+        # Budget tokens per second of training; None for a dry run, which stops early.
+        "tokens_per_second": (cfg.compute_budget.total_tokens / wall_clock_seconds)
+        if (wall_clock_seconds and max_steps_override is None) else None,
+        **param_counts,
     }
+
+
+def method_is_full(cfg: ExperimentConfig) -> bool:
+    return cfg.training.method == "full_finetune"

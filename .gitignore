@@ -28,6 +28,9 @@ results/*
 !results/.gitkeep
 # Per-run metrics + sample predictions JSON — small, and the whole point of the project's logged record.
 !results/*.json
+# Step 8 summary written by scripts/aggregate_results.py
+!results/summary.md
+!results/learn_forget.svg
 
 # Experiment tracking
 mlruns/

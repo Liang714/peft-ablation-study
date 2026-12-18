@@ -10,11 +10,16 @@ Colab T4 ran out of GPU memory, and the batch-size fix is committed, but no LoRA
 in the repository. So the
 study's main question, how the three methods compare, is still open.
 
+**v2 (December 2026)** adds the PEFT variants current papers compare against (DoRA, PiSSA, rsLoRA and
+adapters on every linear layer), repeated seeds, per-example scores, and a Step 8 aggregation script with
+paired significance tests and a learning-vs-forgetting plot. See [What v2 adds](#what-v2-adds). No new
+training has been run.
+
 ## Summary
 
 | | |
 |---|---|
-| **Question** | At the same training budget, how do full fine-tuning, LoRA (ranks 4, 8, 16, 32) and QLoRA compare in task accuracy, forgetting, training cost and inference cost? |
+| **Question** | At the same training budget, how do full fine-tuning, LoRA (ranks 4, 8, 16, 32), QLoRA and the newer variants DoRA, PiSSA and rsLoRA compare in task accuracy, forgetting, training cost and inference cost? |
 | **Model** | `Qwen/Qwen2.5-0.5B-Instruct`, small enough for full fine-tuning on one free T4 GPU |
 | **Task** | Dolly-15k, `closed_qa` and `information_extraction` only (3,133 examples after cleaning; 2,506 / 313 / 314 split) |
 | **Forgetting check** | A fixed 150-question MMLU subset, stratified over all 57 subjects, scored before and after every run |
@@ -23,11 +28,11 @@ study's main question, how the three methods compare, is still open.
 
 ### Results so far (one run, one seed)
 
-| Metric | Baseline (no fine-tuning) | Full fine-tuning | LoRA / QLoRA |
+| Metric | Baseline (no fine-tuning) | Full fine-tuning | LoRA / QLoRA / variants |
 |---|---|---|---|
 | Task F1 (test, n=314) | 29.43% | **51.30%** | not run yet |
 | Task exact match (test, n=314) | 1.27% | **9.55%** | not run yet |
-| MMLU subset (n=150) | 34.67% | 40.00% | not run yet |
+| MMLU subset (n=150), Wilson 95% CI | 34.67% [27.5–42.6] | 40.00% [32.5–48.0] | not run yet |
 | Training time / peak GPU memory | — | 2.06 h / 11.6 of 14.6 GB | not run yet |
 
 How to read this: fine-tuning mostly taught the model to answer in the short, extractive style
@@ -46,6 +51,21 @@ fine-tunes Llama-3.2-3B. This study builds the controlled set-up needed to ask w
 QLoRA can match full fine-tuning at the same budget, which decides whether such methods can run
 on free hardware. A related experiment on P-Check is in
 [pcheck-multilingual](https://github.com/Liang714/pcheck-multilingual).
+
+## What v2 adds
+
+| Gap in v1 | What v2 does | Source |
+|---|---|---|
+| The sweep only had plain LoRA, so it could not say whether newer adapters close the gap to full fine-tuning. | Three new configs, each identical to its LoRA twin except for one setting: `dora_rank16` (weight-decomposed LoRA), `pissa_rank16` (adapter starts from the top singular vectors), `rslora_rank32` (update scaled by α/√r). A test checks that only that setting differs. | DoRA, Liu et al., ICML 2024 ([arXiv 2402.09353](https://arxiv.org/abs/2402.09353)); PiSSA, Meng et al., NeurIPS 2024 ([arXiv 2404.02948](https://arxiv.org/abs/2404.02948)); rsLoRA, Kalajdzievski 2023 ([arXiv 2312.03732](https://arxiv.org/abs/2312.03732)) |
+| Adapters sat only on attention layers. Both the QLoRA paper and later work found that adapters on every linear layer are needed to match full fine-tuning. | `lora_rank16_all_linear` puts rank-16 adapters on attention and MLP layers, as an ablation against `lora_rank16`. | QLoRA, Dettmers et al., NeurIPS 2023 ([arXiv 2305.14314](https://arxiv.org/abs/2305.14314)); Biderman et al., TMLR 2024 ([arXiv 2405.09673](https://arxiv.org/abs/2405.09673)) |
+| One seed per run, so a 1–2 point gap could be seed noise. | `--seed k` on `train.py` and `evaluate.py` (and `SEED` in the notebook) writes `results/<run>_seed<k>_*.json`; the summary reports mean ± std over seeds. | Reimers and Gurevych, EMNLP 2017 |
+| Only averages were saved, so two runs could not be compared on the same examples. | `evaluate.py` now saves per-example EM/F1 and per-question MMLU correctness. | |
+| Step 8 (aggregation) was not built. | `scripts/aggregate_results.py` writes `results/summary.md`, `summary.json` and `learn_forget.svg`: paired bootstrap for F1, exact McNemar for EM and MMLU, Holm correction across runs, Wilson intervals for MMLU, and the learning-vs-forgetting view. | Dror et al., ACL 2018; Biderman et al., TMLR 2024 |
+| Training cost lacked parameter counts and throughput. | `*_train.json` now records trainable and total parameters, the adapter variant and scaling, the seed and tokens per second. | |
+
+The two runs already in `results/` were evaluated before per-example scores existed, so their summary
+shows averages and intervals only. Re-running `scripts/evaluate.py` on them (about 5 minutes for the full
+fine-tune checkpoint on a T4) enables the paired tests.
 
 ## Quick start
 
@@ -97,7 +117,7 @@ pip install -r requirements.txt
 # ONLY on a real GPU machine (Colab/Kaggle), never here (no macOS wheels exist, it'll fail).
 
 ruff check src scripts tests
-pytest  # 53 tests: config, data pipeline (incl. leakage), metrics and training set-up; CPU only
+pytest  # 75 tests: config, data pipeline (incl. leakage), metrics, training set-up, v2 variants and statistics; CPU only
 
 # Regenerate data/splits/*.jsonl + data/processed/dataset_stats.json from scratch:
 PYTHONPATH=. python scripts/prepare_data.py --config configs/lora_rank8.yaml
@@ -209,8 +229,12 @@ PYTHONPATH=. python scripts/evaluate.py --config configs/full_finetune.yaml
 - **Step 5:** LoRA rank sweep [4, 8, 16, 32] — pending. The first rank-8 attempt hit a CUDA
   out-of-memory error at step 22/471; every config now uses the batch split proven safe in Step 4
   (per-device batch 4 × 4 accumulation steps = effective batch 16, so the budget is unchanged).
+  v2 adds four variant configs to run after the sweep: `dora_rank16`, `pissa_rank16`,
+  `lora_rank16_all_linear` and `rslora_rank32` (see [What v2 adds](#what-v2-adds)).
 - **Step 6:** QLoRA run — pending.
 - **Step 7:** Forgetting evaluation (every run, before/after) — pending.
-- **Step 8:** Results aggregation (summary table + plot) — pending.
+- **Step 8 (built, waiting on runs):** `PYTHONPATH=. python scripts/aggregate_results.py` turns every
+  `results/*_eval.json` / `*_train.json` into `results/summary.md` (tables with paired significance tests
+  against full fine-tuning) and `results/learn_forget.svg`. The Colab notebook runs it before pushing.
 - **Step 9:** FastAPI inference endpoint — pending.
 - **Step 10:** Full documentation — pending.

@@ -78,14 +78,59 @@ class ForgettingEvalConfig:
     seed: int = 42
 
 
+# Adapter initialisations this project allows, passed straight to peft's
+# LoraConfig(init_lora_weights=...). True = the standard LoRA init (B = 0).
+# "pissa" / "pissa_niter_<k>" = PiSSA (Meng et al., NeurIPS 2024): start the
+# adapter from the top singular vectors of each weight instead of zero.
+# "olora" = OLoRA (Buyukakyuz, 2024): orthonormal (QR) initialisation.
+LORA_INITS = ("true", "gaussian", "pissa", "olora")
+
+
 @dataclass
 class LoraConfig:
     enabled: bool = False
     r: int = 8
     alpha: int = 16
     dropout: float = 0.05
-    target_modules: list[str] = field(default_factory=lambda: ["q_proj", "v_proj"])
+    # A list of module names, or the string "all-linear" (every linear layer
+    # except the output head; the setting the QLoRA paper found necessary to
+    # match full fine-tuning).
+    target_modules: list[str] | str = field(default_factory=lambda: ["q_proj", "v_proj"])
     bias: str = "none"
+    # DoRA (Liu et al., ICML 2024): split each weight into magnitude and
+    # direction and apply the low-rank update to the direction only.
+    use_dora: bool = False
+    # rsLoRA (Kalajdzievski, 2023): scale the update by alpha/sqrt(r) instead
+    # of alpha/r, which keeps learning stable as the rank grows.
+    use_rslora: bool = False
+    init_lora_weights: bool | str = True
+
+    def __post_init__(self) -> None:
+        if isinstance(self.target_modules, str) and self.target_modules != "all-linear":
+            raise ValueError(f"lora.target_modules must be a list or 'all-linear', got {self.target_modules!r}")
+        init = str(self.init_lora_weights).lower()
+        if not (init in LORA_INITS or init.startswith("pissa_niter_")):
+            raise ValueError(f"lora.init_lora_weights={self.init_lora_weights!r} is not one of {LORA_INITS}")
+        if self.r <= 0 or self.alpha <= 0:
+            raise ValueError("lora.r and lora.alpha must be positive")
+
+    @property
+    def scaling(self) -> float:
+        """The factor the low-rank update BA is multiplied by."""
+        return self.alpha / (self.r ** 0.5 if self.use_rslora else self.r)
+
+    @property
+    def variant(self) -> str:
+        """Short human-readable name, used in result tables."""
+        parts = ["DoRA" if self.use_dora else "LoRA"]
+        if self.use_rslora:
+            parts.append("rs")
+        init = str(self.init_lora_weights).lower()
+        if init.startswith("pissa"):
+            parts.append("PiSSA")
+        elif init == "olora":
+            parts.append("OLoRA")
+        return "+".join(parts)
 
 
 @dataclass
@@ -242,4 +287,30 @@ def load_config(method_config_path: str | Path, base_config_path: str | Path = B
     except KeyError as e:
         raise ValueError(f"Missing required config key {e} while loading {method_config_path} + {base_config_path}") from e
 
+    _validate_method_combination(cfg)
     return cfg
+
+
+def _validate_method_combination(cfg: ExperimentConfig) -> None:
+    """Reject adapter settings that peft would either refuse or silently get wrong."""
+    init = str(cfg.lora.init_lora_weights).lower()
+    if cfg.training.method == "qlora" and init.startswith("pissa"):
+        # PiSSA's SVD runs on full-precision weights; on an already-quantised base it needs a
+        # separate preprocessing step (peft's pissa_finetuning example), so keep the two apart.
+        raise ValueError("PiSSA init is not supported together with method=qlora in this project")
+    if cfg.training.method == "full_finetune" and (cfg.lora.use_dora or cfg.lora.use_rslora or init != "true"):
+        raise ValueError("DoRA / rsLoRA / adapter-init settings only apply to lora or qlora runs")
+
+
+def with_seed(cfg: ExperimentConfig, seed: int | None) -> ExperimentConfig:
+    """Return a copy of cfg for another seed, with the seed in run_name.
+
+    Used for repeated runs (scripts/train.py --seed / scripts/evaluate.py --seed), so each
+    seed writes its own results/<run_name>_seed<k>_*.json file instead of overwriting.
+    """
+    if seed is None or seed == cfg.seed:
+        return cfg
+    new = copy.deepcopy(cfg)
+    new.seed = seed
+    new.run_name = f"{cfg.run_name}_seed{seed}"
+    return new

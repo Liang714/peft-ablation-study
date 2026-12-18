@@ -3,6 +3,9 @@
   - "lora":           AutoModelForCausalLM wrapped with a PEFT LoRA adapter.
   - "qlora":          AutoModelForCausalLM loaded 4-bit (bitsandbytes NF4,
                        requires CUDA) + PEFT LoRA adapter on top.
+
+For lora / qlora the adapter can also be DoRA, rsLoRA-scaled or PiSSA/OLoRA-
+initialised, from the lora.use_dora / use_rslora / init_lora_weights keys.
 """
 
 from __future__ import annotations
@@ -13,6 +16,20 @@ from src.config import ExperimentConfig
 from src.models.loader import resolve_device, resolve_dtype
 
 logger = logging.getLogger(__name__)
+
+
+def peft_init(value: bool | str) -> bool | str:
+    """Map the YAML value to what peft's LoraConfig(init_lora_weights=...) expects."""
+    if isinstance(value, bool):
+        return value
+    return True if value.lower() == "true" else value.lower()
+
+
+def count_parameters(model) -> dict[str, int]:
+    """Trainable and total parameter counts (for the cost columns of the results table)."""
+    total = sum(p.numel() for p in model.parameters())
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    return {"trainable_params": trainable, "total_params": total}
 
 
 def build_model_for_training(cfg: ExperimentConfig):
@@ -72,6 +89,9 @@ def build_model_for_training(cfg: ExperimentConfig):
             target_modules=cfg.lora.target_modules,
             bias=cfg.lora.bias,
             task_type="CAUSAL_LM",
+            use_dora=cfg.lora.use_dora,
+            use_rslora=cfg.lora.use_rslora,
+            init_lora_weights=peft_init(cfg.lora.init_lora_weights),
         )
         model = get_peft_model(model, peft_config)
         model.print_trainable_parameters()

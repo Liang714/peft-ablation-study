@@ -1,0 +1,24 @@
+# DoRA (Liu et al., ICML 2024, arXiv 2402.09353) at rank 16. Same rank, alpha, targets
+# and learning rate as lora_rank16, so the only difference is the weight decomposition:
+# DoRA learns a per-column magnitude and applies the low-rank update to the direction.
+# Expect roughly 1.2-1.5x the training time of plain LoRA.
+
+run_name: "dora_rank16"
+
+training:
+  method: "lora"
+  learning_rate: 2.0e-4
+  # Same batch split as every other run (effective batch 16), so the token budget is identical.
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+
+lora:
+  enabled: true
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: ["q_proj", "k_proj", "v_proj", "o_proj"]
+  use_dora: true
+
+quantization:
+  enabled: false

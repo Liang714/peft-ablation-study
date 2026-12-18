@@ -1,0 +1,85 @@
+{
+  "rows": {
+    "baseline": {
+      "runs": [
+        "baseline"
+      ],
+      "f1": {
+        "mean": 0.2943269393662701,
+        "std": null,
+        "ci_low": null,
+        "ci_high": null,
+        "n_seeds": 1
+      },
+      "em": {
+        "mean": 0.012738853503184714,
+        "std": null,
+        "ci_low": null,
+        "ci_high": null,
+        "n_seeds": 1
+      },
+      "mmlu": {
+        "mean": 0.3466666666666667,
+        "std": null,
+        "ci_low": null,
+        "ci_high": null,
+        "n_seeds": 1
+      },
+      "mmlu_wilson": [
+        0.2751950896082086,
+        0.4257957853313349
+      ],
+      "n_test": 314,
+      "learning": 0.0,
+      "forgetting": 0.0,
+      "train_hours": null,
+      "peak_memory_gb": null,
+      "trainable_params": null,
+      "adapter": null,
+      "has_per_example": false
+    },
+    "full_finetune": {
+      "runs": [
+        "full_finetune"
+      ],
+      "f1": {
+        "mean": 0.5130236570664591,
+        "std": null,
+        "ci_low": null,
+        "ci_high": null,
+        "n_seeds": 1
+      },
+      "em": {
+        "mean": 0.09554140127388536,
+        "std": null,
+        "ci_low": null,
+        "ci_high": null,
+        "n_seeds": 1
+      },
+      "mmlu": {
+        "mean": 0.4,
+        "std": null,
+        "ci_low": null,
+        "ci_high": null,
+        "n_seeds": 1
+      },
+      "mmlu_wilson": [
+        0.3250432073625253,
+        0.4799508415110901
+      ],
+      "n_test": 314,
+      "learning": 0.21869671770018906,
+      "forgetting": 0.053333333333333344,
+      "train_hours": 2.0611638284391827,
+      "peak_memory_gb": 11.604747264,
+      "trainable_params": null,
+      "adapter": null,
+      "has_per_example": false
+    }
+  },
+  "comparisons": {
+    "baseline": {}
+  },
+  "reference": "full_finetune",
+  "baseline": "baseline"
+}

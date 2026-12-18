@@ -1,0 +1,23 @@
+# LoRA rank 16 on EVERY linear layer (attention + MLP), not only attention.
+# The QLoRA paper (Dettmers et al., NeurIPS 2023) found adapters on all linear layers are
+# needed to match full fine-tuning, and "LoRA Learns Less and Forgets Less" (Biderman et al.,
+# TMLR 2024) reports the same. Compare with lora_rank16 (attention only).
+
+run_name: "lora_rank16_all_linear"
+
+training:
+  method: "lora"
+  learning_rate: 2.0e-4
+  # Same batch split as every other run (effective batch 16), so the token budget is identical.
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+
+lora:
+  enabled: true
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: "all-linear"
+
+quantization:
+  enabled: false
