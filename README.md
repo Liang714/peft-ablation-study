@@ -226,11 +226,20 @@ PYTHONPATH=. python scripts/evaluate.py --config configs/full_finetune.yaml
   **Re-run with:** open `notebooks/colab_train.ipynb` in Colab (GPU runtime), `CONFIG =
   "configs/full_finetune.yaml"`, `Runtime > Run all`. Checkpoints stay gitignored (Colab session
   storage only) — download manually if you need to keep one past the session.
+- **Re-run needed for Step 4 (found in the December 2026 review):** the committed `full_finetune` result was
+  trained with bf16 weights and no fp32 master copy. On the T4 that bf16 was emulated (`torch.cuda.is_bf16_supported()`
+  reports True there), which is slow, and bf16 weights round most AdamW updates at lr 2e-5 away, so the run
+  likely under-states full fine-tuning. Now a T4 gets fp16 (checked by compute capability) and full fine-tuning
+  keeps fp32 master weights with mixed precision only in the matmuls. Re-run Step 4 before comparing any LoRA
+  run against it.
 - **Step 5:** LoRA rank sweep [4, 8, 16, 32] — pending. The first rank-8 attempt hit a CUDA
   out-of-memory error at step 22/471; every config now uses the batch split proven safe in Step 4
   (per-device batch 4 × 4 accumulation steps = effective batch 16, so the budget is unchanged).
   v2 adds four variant configs to run after the sweep: `dora_rank16`, `pissa_rank16`,
   `lora_rank16_all_linear` and `rslora_rank32` (see [What v2 adds](#what-v2-adds)).
+  The `pissa_rank16` checkpoint is saved as an equivalent plain LoRA adapter of rank 32 for the
+  original base weights (peft's PiSSA conversion), so `scripts/evaluate.py` loads it like any other
+  adapter; `tests/test_adapter_saving.py` checks the round trip.
 - **Step 6:** QLoRA run — pending.
 - **Step 7:** Forgetting evaluation (every run, before/after) — pending.
 - **Step 8 (built, waiting on runs):** `PYTHONPATH=. python scripts/aggregate_results.py` turns every

@@ -70,17 +70,43 @@ def _per_question(run: dict) -> list[int] | None:
     return run["eval"].get("mmlu", {}).get("per_question")
 
 
-def compare(ref: dict, other: dict) -> dict:
-    """Paired comparison of one run against the reference run."""
+def _mean_by_id(runs: list[dict], key: str) -> dict[str, float] | None:
+    """Per-example score averaged over a group's seeds (None if any seed lacks per-example scores)."""
+    tables = [_per_example(r) for r in runs]
+    if not tables or not all(tables):
+        return None
+    ids = set.intersection(*(set(t) for t in tables))
+    return {i: sum(float(t[i][key]) for t in tables) / len(tables) for i in ids}
+
+
+def _mean_by_question(runs: list[dict]) -> list[float] | None:
+    qs = [_per_question(r) for r in runs]
+    if not qs or not all(qs) or len({len(q) for q in qs}) != 1:
+        return None
+    return [sum(col) / len(col) for col in zip(*qs, strict=True)]
+
+
+def compare(ref_runs: list[dict], other_runs: list[dict]) -> dict:
+    """Paired comparison of one run group against the reference group, on the same items.
+
+    With one seed on each side, EM and MMLU are 0/1 per item and get the exact McNemar test.
+    With several seeds, each item's score is first averaged over that group's seeds (so the
+    test uses every seed, not only the first one), the scores are no longer 0/1, and all three
+    metrics get the paired bootstrap instead.
+    """
     out: dict = {}
-    a, b = _per_example(ref), _per_example(other)
-    if a and b:
-        ids = sorted(set(a) & set(b))
-        out["f1"] = paired_bootstrap([a[i]["f1"] for i in ids], [b[i]["f1"] for i in ids])
-        out["em"] = mcnemar_exact([int(a[i]["em"]) for i in ids], [int(b[i]["em"]) for i in ids])
-    qa, qb = _per_question(ref), _per_question(other)
+    single = len(ref_runs) == 1 and len(other_runs) == 1
+    a_f1, b_f1 = _mean_by_id(ref_runs, "f1"), _mean_by_id(other_runs, "f1")
+    a_em, b_em = _mean_by_id(ref_runs, "em"), _mean_by_id(other_runs, "em")
+    if a_f1 and b_f1:
+        ids = sorted(set(a_f1) & set(b_f1))
+        out["f1"] = paired_bootstrap([a_f1[i] for i in ids], [b_f1[i] for i in ids])
+        ea, eb = [a_em[i] for i in ids], [b_em[i] for i in ids]
+        out["em"] = mcnemar_exact([int(x) for x in ea], [int(y) for y in eb]) if single else paired_bootstrap(ea, eb)
+    qa, qb = _mean_by_question(ref_runs), _mean_by_question(other_runs)
     if qa and qb and len(qa) == len(qb):
-        out["mmlu"] = mcnemar_exact(qa, qb)
+        out["mmlu"] = mcnemar_exact([int(x) for x in qa], [int(y) for y in qb]) if single else paired_bootstrap(qa, qb)
+    out["test"] = "mcnemar" if single else "bootstrap_over_seed_means"
     return out
 
 
@@ -104,8 +130,9 @@ def summarise(groups: dict[str, list[dict]]) -> dict:
             "mmlu": seed_summary(mm),
             "mmlu_wilson": wilson_ci(round(mm[0] * n_mmlu), n_mmlu),
             "n_test": runs[0]["eval"].get("task_metrics", {}).get("n"),
-            "learning": (f1s[0] - base_f1) if (f1s and base_f1 is not None) else None,
-            "forgetting": (mm[0] - base_mmlu) if base_mmlu is not None else None,
+            # Seed means, so these agree with the F1 / MMLU columns of the same table.
+            "learning": (sum(f1s) / len(f1s) - base_f1) if (f1s and base_f1 is not None) else None,
+            "forgetting": (sum(mm) / len(mm) - base_mmlu) if base_mmlu is not None else None,
             "train_hours": first_tr.get("wall_clock_seconds", 0) / 3600 if first_tr else None,
             "peak_memory_gb": (first_tr.get("peak_memory_mb") or 0) / 1000 if first_tr.get("peak_memory_mb") else None,
             "trainable_params": first_tr.get("trainable_params"),
@@ -116,11 +143,11 @@ def summarise(groups: dict[str, list[dict]]) -> dict:
 
     comparisons: dict[str, dict] = {}
     if REFERENCE in groups:
-        ref = groups[REFERENCE][0]
+        ref = groups[REFERENCE]
         for g, runs in groups.items():
             if g == REFERENCE:
                 continue
-            comparisons[g] = compare(ref, runs[0])
+            comparisons[g] = compare(ref, runs)
         for metric in ("f1", "em", "mmlu"):
             adj = holm({g: c[metric]["p_value"] for g, c in comparisons.items() if metric in c})
             for g, p in adj.items():
@@ -176,8 +203,10 @@ def render_markdown(s: dict) -> str:
                 + (f"{_pct(em['diff'], True)} | {_p(em.get('p_holm'))} | " if em else "— | — | ")
                 + (f"{_pct(mm['diff'], True)} | {_p(mm.get('p_holm'))} |" if mm else "— | — |")
             )
-        L += ["", "Δ = run minus reference. F1: paired bootstrap (10,000 resamples). EM and MMLU: exact McNemar. "
-                  "p-values are Holm-corrected over all runs compared with the reference.", ""]
+        L += ["", "Δ = run minus reference. F1: paired bootstrap (10,000 resamples). EM and MMLU: exact McNemar "
+                  "for single-seed runs; when a run has several seeds, each item is averaged over seeds first and "
+                  "the paired bootstrap is used. p-values are Holm-corrected over all runs compared with the "
+                  "reference.", ""]
     missing = [g for g, r in rows.items() if not r["has_per_example"]]
     if missing:
         L += [f"Evaluated before per-example scores were saved (re-run scripts/evaluate.py to enable paired "

@@ -263,3 +263,31 @@ def test_group_name_strips_only_a_seed_suffix():
     assert agg.group_name("lora_rank16_seed7") == "lora_rank16"
     assert agg.group_name("lora_rank16") == "lora_rank16"
     assert agg.group_name("seed_study") == "seed_study"
+
+
+def test_aggregate_uses_every_seed_not_only_the_first(tmp_path):
+    """The paired test and the learning column must match the seed-mean F1 column."""
+    rng = random.Random(2)
+    base = [rng.random() * 0.5 for _ in range(120)]
+    q = [int(rng.random() < 0.4) for _ in range(150)]
+    _write_run(tmp_path, "baseline", base, q)
+    _write_run(tmp_path, "full_finetune", [x + 0.25 for x in base], q)
+    _write_run(tmp_path, "lora_rank16", [x + 0.20 for x in base], q)
+    _write_run(tmp_path, "lora_rank16_seed7", [x + 0.22 for x in base], q)
+    s = agg.summarise(agg.load_runs(tmp_path))
+    c = s["comparisons"]["lora_rank16"]
+    assert c["test"] == "bootstrap_over_seed_means"
+    assert c["f1"]["diff"] == pytest.approx(-0.04)
+    assert s["rows"]["lora_rank16"]["learning"] == pytest.approx(0.21)
+
+
+def test_single_seed_comparison_keeps_mcnemar(tmp_path):
+    rng = random.Random(3)
+    base = [rng.random() * 0.5 for _ in range(50)]
+    q_ref = [1] * 12 + [0] * 3 + [1] * 10
+    q_oth = [0] * 12 + [1] * 3 + [1] * 10
+    _write_run(tmp_path, "full_finetune", base, q_ref)
+    _write_run(tmp_path, "lora_rank8", base, q_oth)
+    c = agg.summarise(agg.load_runs(tmp_path))["comparisons"]["lora_rank8"]
+    assert c["test"] == "mcnemar"
+    assert c["mmlu"]["p_value"] == pytest.approx(0.03515625)

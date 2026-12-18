@@ -74,3 +74,33 @@ def test_unknown_key_raises() -> None:
 def test_missing_config_file_raises() -> None:
     with pytest.raises(FileNotFoundError):
         load_config(CONFIGS_DIR / "does_not_exist.yaml")
+
+
+def _method_yaml(method: str, lora: bool, quant: bool) -> str:
+    return (f"run_name: bad\ntraining:\n  method: {method}\n  learning_rate: 1.0e-4\n"
+            f"  per_device_train_batch_size: 4\n  gradient_accumulation_steps: 4\n"
+            f"lora:\n  enabled: {str(lora).lower()}\nquantization:\n  enabled: {str(quant).lower()}\n")
+
+
+@pytest.mark.parametrize(
+    "method,lora,quant,match",
+    [
+        ("lroa", True, False, "not one of"),
+        ("lora", False, False, "lora.enabled=True"),
+        ("full_finetune", True, False, "lora.enabled=False"),
+        ("qlora", True, False, "quantization.enabled=True"),
+        ("lora", True, True, "quantization.enabled=False"),
+    ],
+)
+def test_inconsistent_method_settings_fail_at_load_time(tmp_path, method, lora, quant, match) -> None:
+    """A YAML typo must fail on CPU in milliseconds, not after a model download on a GPU."""
+    path = tmp_path / "bad.yaml"
+    path.write_text(_method_yaml(method, lora, quant))
+    with pytest.raises(ValueError, match=match):
+        load_config(path)
+
+
+def test_every_shipped_config_loads() -> None:
+    for path in sorted(CONFIGS_DIR.glob("*.yaml")):
+        if path.name != "base.yaml":
+            load_config(path)

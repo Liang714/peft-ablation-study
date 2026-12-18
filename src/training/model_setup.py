@@ -25,6 +25,28 @@ def peft_init(value: bool | str) -> bool | str:
     return True if value.lower() == "true" else value.lower()
 
 
+def weight_dtype_for_training(method: str, compute_dtype):
+    """The dtype to load trainable weights in: fp32 master weights for full fine-tuning.
+
+    Mixed precision means fp32 weights with fp16/bf16 matmuls (autocast). Loading the weights
+    themselves in half precision is a different, worse recipe:
+      - fp16 weights + fp16 AMP (T4) crash at the first optimizer step: the GradScaler refuses
+        to unscale fp16 gradients ("Attempting to unscale FP16 gradients").
+      - bf16 weights + bf16 AMP (L4/A100) run, but bf16 keeps only 8 mantissa bits: an AdamW
+        step of about lr = 2e-5 on a weight of about 0.02 is ~1e-3 of the weight, below bf16's
+        resolution (2^-8 = 0.004), so most updates round away and full fine-tuning is
+        under-trained. That biases the whole study in favour of LoRA.
+    0.5B params in fp32: 2 GB weights + 4 GB Adam state + 2 GB grads, which fits a 16 GB T4.
+    LoRA/QLoRA keep the frozen base in the compute dtype: peft creates the trainable adapter
+    weights in fp32 on its own (autocast_adapter_dtype=True), so they already have fp32 masters.
+    """
+    import torch
+
+    if method == "full_finetune" and compute_dtype in (torch.float16, torch.bfloat16):
+        return torch.float32
+    return compute_dtype
+
+
 def count_parameters(model) -> dict[str, int]:
     """Trainable and total parameter counts (for the cost columns of the results table)."""
     total = sum(p.numel() for p in model.parameters())
@@ -69,7 +91,7 @@ def build_model_for_training(cfg: ExperimentConfig):
     else:
         model = AutoModelForCausalLM.from_pretrained(
             cfg.model.name,
-            dtype=dtype,
+            dtype=weight_dtype_for_training(method, dtype),
             trust_remote_code=cfg.model.trust_remote_code,
         )
         model.to(device)

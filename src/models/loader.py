@@ -42,7 +42,10 @@ def resolve_dtype(device: str):
 
     if device != "cuda":
         return torch.float32
-    if torch.cuda.is_bf16_supported():
+    # Ask for the hardware, not torch.cuda.is_bf16_supported(): since torch 2.3 that returns True
+    # on a T4 too, because bf16 can be *emulated* there (including_emulation=True by default).
+    # Emulated bf16 is slow and is what the committed Step 4 run used (2.06 h on a T4).
+    if torch.cuda.get_device_capability()[0] >= 8:
         return torch.bfloat16
     logger.info("CUDA device does not support bf16 (e.g. T4/Turing) — using fp16 instead")
     return torch.float16

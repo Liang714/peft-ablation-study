@@ -291,8 +291,22 @@ def load_config(method_config_path: str | Path, base_config_path: str | Path = B
     return cfg
 
 
+METHODS = ("full_finetune", "lora", "qlora")
+
+
 def _validate_method_combination(cfg: ExperimentConfig) -> None:
-    """Reject adapter settings that peft would either refuse or silently get wrong."""
+    """Reject settings that would fail late (after a model download) or silently do the wrong thing.
+
+    Everything here is checked at config-load time, on CPU, in a fraction of a second, so a
+    typo in a YAML file is caught before a Colab GPU session is spent on it.
+    """
+    method = cfg.training.method
+    if method not in METHODS:
+        raise ValueError(f"training.method={method!r} is not one of {METHODS}")
+    if (method == "full_finetune") == cfg.lora.enabled:
+        raise ValueError(f"training.method={method} needs lora.enabled={method != 'full_finetune'}")
+    if (method == "qlora") != cfg.quantization.enabled:
+        raise ValueError(f"training.method={method} needs quantization.enabled={method == 'qlora'}")
     init = str(cfg.lora.init_lora_weights).lower()
     if cfg.training.method == "qlora" and init.startswith("pissa"):
         # PiSSA's SVD runs on full-precision weights; on an already-quantised base it needs a
