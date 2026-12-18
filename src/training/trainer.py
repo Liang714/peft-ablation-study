@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,8 @@ def run_training(cfg: ExperimentConfig, max_steps_override: int | None = None) -
         data_collator=data_collator,
     )
 
+    init_dir = snapshot_initial_adapter(model, cfg, output_dir)
+
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
 
@@ -117,7 +120,10 @@ def run_training(cfg: ExperimentConfig, max_steps_override: int | None = None) -
     peak_memory_mb = torch.cuda.max_memory_allocated() / 1e6 if device == "cuda" else None
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    trainer.save_model(str(output_dir))  # full weights for full_finetune; adapter-only when model is a PeftModel
+    if init_dir is not None:
+        save_converted_adapter(model, output_dir, init_dir)
+    else:
+        trainer.save_model(str(output_dir))  # full weights for full_finetune; adapter-only when model is a PeftModel
     tokenizer.save_pretrained(str(output_dir))
     logger.info("Saved checkpoint to %s", output_dir)
 
@@ -154,3 +160,46 @@ def run_training(cfg: ExperimentConfig, max_steps_override: int | None = None) -
 
 def method_is_full(cfg: ExperimentConfig) -> bool:
     return cfg.training.method == "full_finetune"
+
+
+
+def needs_weight_conversion(cfg: ExperimentConfig) -> bool:
+    """True for adapter inits that change the base weights (PiSSA, OLoRA)."""
+    if method_is_full(cfg):
+        return False
+    init = str(cfg.lora.init_lora_weights).lower()
+    return init.startswith("pissa") or init == "olora"
+
+
+def snapshot_initial_adapter(model, cfg: ExperimentConfig, output_dir: Path) -> Path | None:
+    """Save the adapter as initialised, before training, when the init changes the base weights.
+
+    PiSSA and OLoRA move part of each base weight into the adapter (W = W_res + B0 A0), so the
+    trained adapter is only correct on top of the MODIFIED base W_res. Saved as-is, reloading it
+    onto the original base makes peft recompute the init; with the randomized SVD of
+    pissa_niter_4 (configs/pissa_rank16.yaml) that gives a different residual, so evaluate.py
+    would silently score the wrong weights. The snapshot lets save_converted_adapter() produce
+    an adapter that needs no recomputation. Returns None for every other init.
+    """
+    if not needs_weight_conversion(cfg):
+        return None
+    init_dir = Path(output_dir) / "_initial_adapter"
+    config = model.peft_config["default"]
+    real_init = config.init_lora_weights
+    config.init_lora_weights = True  # the snapshot must reload as a plain adapter, not re-run the SVD
+    try:
+        model.save_pretrained(str(init_dir))
+    finally:
+        config.init_lora_weights = real_init
+    logger.info("Saved initial %s adapter to %s for conversion at save time", cfg.lora.variant, init_dir)
+    return init_dir
+
+
+def save_converted_adapter(model, output_dir: Path, init_dir: Path) -> None:
+    """Save (initial, trained) as an equivalent plain LoRA adapter for the ORIGINAL base weights.
+
+    peft folds the change into an adapter of rank 2r, so evaluation loads it like any other
+    adapter. tests/test_training.py checks the round trip on a tiny random model.
+    """
+    model.save_pretrained(str(output_dir), path_initial_model_for_weight_conversion=str(init_dir))
+    shutil.rmtree(init_dir, ignore_errors=True)

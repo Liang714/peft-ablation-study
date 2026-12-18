@@ -231,6 +231,9 @@ PYTHONPATH=. python scripts/evaluate.py --config configs/full_finetune.yaml
   (per-device batch 4 × 4 accumulation steps = effective batch 16, so the budget is unchanged).
   v2 adds four variant configs to run after the sweep: `dora_rank16`, `pissa_rank16`,
   `lora_rank16_all_linear` and `rslora_rank32` (see [What v2 adds](#what-v2-adds)).
+  The `pissa_rank16` checkpoint is saved as an equivalent plain LoRA adapter of rank 32 for the
+  original base weights (peft's PiSSA conversion), so `scripts/evaluate.py` loads it like any other
+  adapter; `tests/test_adapter_saving.py` checks the round trip.
 - **Step 6:** QLoRA run — pending.
 - **Step 7:** Forgetting evaluation (every run, before/after) — pending.
 - **Step 8 (built, waiting on runs):** `PYTHONPATH=. python scripts/aggregate_results.py` turns every
