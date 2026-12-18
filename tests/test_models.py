@@ -48,15 +48,17 @@ def test_resolve_dtype_cpu_is_always_float32() -> None:
 
 
 def test_resolve_dtype_cuda_with_bf16_support_uses_bfloat16() -> None:
+    """Ampere or newer (compute capability 8.x, e.g. A100, L4)."""
     import torch
 
-    with patch("torch.cuda.is_bf16_supported", return_value=True):
+    with patch("torch.cuda.get_device_capability", return_value=(8, 0)):
         assert resolve_dtype("cuda") == torch.bfloat16
 
 
 def test_resolve_dtype_cuda_without_bf16_support_falls_back_to_float16() -> None:
-    """This is the T4 case: a real CUDA GPU that doesn't support bf16."""
+    """This is the T4 case (7.5): torch reports emulated bf16 as supported, but it is slow."""
     import torch
 
-    with patch("torch.cuda.is_bf16_supported", return_value=False):
+    with patch("torch.cuda.get_device_capability", return_value=(7, 5)), \
+            patch("torch.cuda.is_bf16_supported", return_value=True):
         assert resolve_dtype("cuda") == torch.float16
