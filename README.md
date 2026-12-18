@@ -232,6 +232,11 @@ PYTHONPATH=. python scripts/evaluate.py --config configs/full_finetune.yaml
   likely under-states full fine-tuning. Now a T4 gets fp16 (checked by compute capability) and full fine-tuning
   keeps fp32 master weights with mixed precision only in the matmuls. Re-run Step 4 before comparing any LoRA
   run against it.
+- **Added in the second review round (no GPU needed to add, all need runs):** a learning-rate sweep
+  (`configs/*_lr*.yaml`, best rate per method chosen on validation loss by Step 8), a 1,000-question MMLU
+  subset instead of 150 (a cache of another size is resampled automatically, so the committed baseline
+  and full fine-tune evaluations must be re-run too), and task *recall* beside F1, so a gain from
+  learning the answer style can be told apart from a gain in knowledge.
 - **Step 5:** LoRA rank sweep [4, 8, 16, 32] — pending. The first rank-8 attempt hit a CUDA
   out-of-memory error at step 22/471; every config now uses the batch split proven safe in Step 4
   (per-device batch 4 × 4 accumulation steps = effective batch 16, so the budget is unchanged).

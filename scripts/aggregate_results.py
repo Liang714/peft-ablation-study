@@ -31,6 +31,7 @@ from src.evaluation.stats import holm, mcnemar_exact, paired_bootstrap, seed_sum
 REFERENCE = "full_finetune"
 BASELINE = "baseline"
 SEED_RE = re.compile(r"_seed(\d+)$")
+LR_RE = re.compile(r"_lr[0-9.e+-]+$")
 
 
 def group_name(run_name: str) -> str:
@@ -120,6 +121,8 @@ def summarise(groups: dict[str, list[dict]]) -> dict:
     for g, runs in groups.items():
         f1s = [r["eval"]["task_metrics"]["f1"] for r in runs if "task_metrics" in r["eval"]]
         ems = [r["eval"]["task_metrics"]["em"] for r in runs if "task_metrics" in r["eval"]]
+        recs = [r["eval"]["task_metrics"]["recall"] for r in runs if "recall" in r["eval"].get("task_metrics", {})]
+        vls = [r["train"]["val_loss"] for r in runs if r["train"] and r["train"].get("val_loss") is not None]
         mm = [r["eval"]["mmlu"]["accuracy"] for r in runs]
         n_mmlu = runs[0]["eval"]["mmlu"]["n"]
         first_tr = runs[0]["train"] or {}
@@ -127,6 +130,9 @@ def summarise(groups: dict[str, list[dict]]) -> dict:
             "runs": [r["name"] for r in runs],
             "f1": seed_summary(f1s) if f1s else None,
             "em": seed_summary(ems) if ems else None,
+            "recall": seed_summary(recs) if recs else None,
+            "val_loss": sum(vls) / len(vls) if vls else None,
+            "learning_rate": first_tr.get("learning_rate"),
             "mmlu": seed_summary(mm),
             "mmlu_wilson": wilson_ci(round(mm[0] * n_mmlu), n_mmlu),
             "n_test": runs[0]["eval"].get("task_metrics", {}).get("n"),
@@ -152,7 +158,21 @@ def summarise(groups: dict[str, list[dict]]) -> dict:
             adj = holm({g: c[metric]["p_value"] for g, c in comparisons.items() if metric in c})
             for g, p in adj.items():
                 comparisons[g][metric]["p_holm"] = p
-    return {"rows": rows, "comparisons": comparisons, "reference": REFERENCE, "baseline": BASELINE}
+    return {"rows": rows, "comparisons": comparisons, "reference": REFERENCE, "baseline": BASELINE,
+            "lr_sweep": lr_sweep(rows)}
+
+
+def lr_sweep(rows: dict) -> dict[str, dict]:
+    """{family: {"runs": {group: val_loss}, "best": group}} for every family run at >1 learning rate.
+
+    A family is a run name without its "_lr<rate>" suffix (lora_rank16, lora_rank16_lr1e-4, ...).
+    The best rate is chosen by VALIDATION loss only, so the test split never influences the choice.
+    """
+    fams: dict[str, dict[str, float]] = {}
+    for g, r in rows.items():
+        if r.get("val_loss") is not None:
+            fams.setdefault(LR_RE.sub("", g), {})[g] = r["val_loss"]
+    return {f: {"runs": runs, "best": min(runs, key=runs.get)} for f, runs in fams.items() if len(runs) > 1}
 
 
 def _order(names) -> list[str]:
@@ -207,6 +227,23 @@ def render_markdown(s: dict) -> str:
                   "for single-seed runs; when a run has several seeds, each item is averaged over seeds first and "
                   "the paired bootstrap is used. p-values are Holm-corrected over all runs compared with the "
                   "reference.", ""]
+    if s.get("lr_sweep"):
+        L += ["## Learning-rate sweep (chosen on validation loss)", "",
+              "| Method | Run | Learning rate | Val loss | Chosen |", "|---|---|---|---|---|"]
+        for fam, d in sorted(s["lr_sweep"].items()):
+            for g, vl in sorted(d["runs"].items(), key=lambda kv: kv[1]):
+                lr = rows[g].get("learning_rate")
+                L.append(f"| {fam} | {g} | {'—' if lr is None else f'{lr:g}'} | {vl:.4f} | "
+                         f"{'yes' if g == d['best'] else ''} |")
+        L += ["", "Compare methods at their chosen rate. Task recall (share of gold-answer words in the "
+                  "prediction) is shown beside F1 because F1 also rewards learning the terse answer style.", ""]
+    rec_rows = [g for g in _order(rows) if rows[g].get("recall")]
+    if rec_rows:
+        L += ["## Format-insensitive task score", "", "| Run | Task F1 % | Task recall % |", "|---|---|---|"]
+        for g in rec_rows:
+            r = rows[g]
+            L.append(f"| {g} | {100 * r['f1']['mean']:.2f} | {100 * r['recall']['mean']:.2f} |")
+        L.append("")
     missing = [g for g, r in rows.items() if not r["has_per_example"]]
     if missing:
         L += [f"Evaluated before per-example scores were saved (re-run scripts/evaluate.py to enable paired "

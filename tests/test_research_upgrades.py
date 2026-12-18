@@ -291,3 +291,53 @@ def test_single_seed_comparison_keeps_mcnemar(tmp_path):
     c = agg.summarise(agg.load_runs(tmp_path))["comparisons"]["lora_rank8"]
     assert c["test"] == "mcnemar"
     assert c["mmlu"]["p_value"] == pytest.approx(0.03515625)
+
+
+def test_lr_sweep_picks_by_validation_loss_only(tmp_path):
+    rng = random.Random(4)
+    base = [rng.random() * 0.5 for _ in range(40)]
+    q = [1, 0] * 75
+    for name, vl, lr, gain in [("lora_rank16", 0.95, 2e-4, 0.10), ("lora_rank16_lr1e-4", 0.99, 1e-4, 0.30),
+                               ("lora_rank16_lr4e-4", 0.90, 4e-4, 0.05)]:
+        _write_run(tmp_path, name, [x + gain for x in base], q,
+                   {"val_loss": vl, "learning_rate": lr, "wall_clock_seconds": 1})
+    s = agg.summarise(agg.load_runs(tmp_path))
+    # Lowest val loss wins even though another rate has the best TEST score.
+    assert s["lr_sweep"]["lora_rank16"]["best"] == "lora_rank16_lr4e-4"
+    md = agg.render_markdown(s)
+    assert "Learning-rate sweep" in md and "0.0004" in md
+
+
+def test_recall_metric_ignores_extra_words():
+    from src.evaluation.metrics import answer_contained, compute_em_f1, token_recall
+
+    assert token_recall("The answer is Paris, France.", "Paris") == 1.0
+    assert answer_contained("It was built in 1991.", "1991") == 1.0
+    assert answer_contained("19910", "1991") == 0.0
+    m = compute_em_f1(["It was built in 1991."], ["1991"])
+    assert m["f1"] < m["recall"] == m["contains"] == 1.0
+
+
+def test_shipped_mmlu_cache_of_another_size_is_resampled(tmp_path, monkeypatch):
+    from src.config import load_config
+    from src.evaluation import forgetting
+
+    cfg = load_config(ROOT / "configs" / "full_finetune.yaml").forgetting_eval
+    assert cfg.sample_size == 1000
+    cache = tmp_path / "mmlu.jsonl"
+    cache.write_text("\n".join(json.dumps({"subject": "x", "question": "q", "choices": list("abcd"), "answer": 0})
+                               for _ in range(150)) + "\n")
+    called = {}
+
+    def fake_sample(examples, sample_size, seed):
+        called["n"] = sample_size
+        return [{"subject": "x"}] * sample_size
+
+    monkeypatch.setattr(forgetting, "stratified_sample_by_subject", fake_sample)
+    import sys
+    import types
+
+    fake_ds = types.SimpleNamespace(load_dataset=lambda *a, **k: {"test": [{"subject": "x"}]})
+    monkeypatch.setitem(sys.modules, "datasets", fake_ds)
+    out = forgetting.load_mmlu_subset(cfg, cache)
+    assert called["n"] == 1000 and len(out) == 1000

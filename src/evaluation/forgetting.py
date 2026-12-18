@@ -66,9 +66,16 @@ def load_mmlu_subset(cfg: ForgettingEvalConfig, cache_path: str | Path) -> list[
     questions, independent of library-version nondeterminism)."""
     cache_path = Path(cache_path)
     if cache_path.exists():
-        logger.info("Loading cached MMLU subset from %s", cache_path)
         with cache_path.open("r") as f:
-            return [json.loads(line) for line in f]
+            cached = [json.loads(line) for line in f]
+        if len(cached) == cfg.sample_size:
+            logger.info("Loading cached MMLU subset from %s", cache_path)
+            return cached
+        # A cache of another size is from another config (the subset grew from 150 to 1,000
+        # questions in the December 2026 review). Using it silently would compare runs on
+        # different question sets, so resample; evaluations on the old set need re-running.
+        logger.warning("Cached MMLU subset has %d questions, config asks for %d: resampling",
+                       len(cached), cfg.sample_size)
 
     if cfg.sampling_strategy != "stratified_all_subjects":
         raise NotImplementedError(f"Unsupported sampling_strategy: {cfg.sampling_strategy}")

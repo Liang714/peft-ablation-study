@@ -88,6 +88,7 @@ def main() -> None:
 
         metrics["task_em"] = task_metrics["em"]
         metrics["task_f1"] = task_metrics["f1"]
+        metrics["task_recall"] = task_metrics["recall"]
         metrics["task_eval_seconds"] = task_eval_seconds
         results["task_metrics"] = task_metrics
         results["task_eval_seconds"] = task_eval_seconds

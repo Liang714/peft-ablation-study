@@ -52,6 +52,27 @@ def f1_score(prediction: str, gold: str) -> float:
     return 2 * precision * recall / (precision + recall)
 
 
+def token_recall(prediction: str, gold: str) -> float:
+    """Share of the gold answer's tokens that appear in the prediction.
+
+    EM and F1 punish a correct answer wrapped in a full sentence, so part of any F1 gain after
+    fine-tuning is the model learning Dolly's terse answer *style*. Recall ignores extra words in
+    the prediction, so a rise in recall is closer to a rise in *knowledge*. Reported next to F1,
+    never instead of it.
+    """
+    pred = Counter(normalize_answer(prediction).split())
+    gold_tokens = normalize_answer(gold).split()
+    if not gold_tokens:
+        return float(not pred)
+    return sum((pred & Counter(gold_tokens)).values()) / len(gold_tokens)
+
+
+def answer_contained(prediction: str, gold: str) -> float:
+    """1 if the whole normalized gold answer appears inside the normalized prediction."""
+    g = normalize_answer(gold)
+    return float(bool(g) and f" {g} " in f" {normalize_answer(prediction)} ")
+
+
 def compute_em_f1(predictions: list[str], golds: list[str]) -> dict[str, float]:
     """Mean EM and F1 across a list of (prediction, gold) pairs."""
     if len(predictions) != len(golds):
@@ -59,12 +80,15 @@ def compute_em_f1(predictions: list[str], golds: list[str]) -> dict[str, float]:
     if not predictions:
         raise ValueError("cannot compute metrics over an empty list")
 
-    ems = [exact_match_score(p, g) for p, g in zip(predictions, golds, strict=True)]
-    f1s = [f1_score(p, g) for p, g in zip(predictions, golds, strict=True)]
+    pairs = list(zip(predictions, golds, strict=True))
+    n = len(pairs)
     return {
-        "em": sum(ems) / len(ems),
-        "f1": sum(f1s) / len(f1s),
-        "n": len(predictions),
+        "em": sum(exact_match_score(p, g) for p, g in pairs) / n,
+        "f1": sum(f1_score(p, g) for p, g in pairs) / n,
+        # Format-insensitive companions (see token_recall).
+        "recall": sum(token_recall(p, g) for p, g in pairs) / n,
+        "contains": sum(answer_contained(p, g) for p, g in pairs) / n,
+        "n": n,
     }
 
 
@@ -84,6 +108,8 @@ def per_example_scores(examples: list[dict], predictions: list[str]) -> list[dic
             "id": hashlib.sha1(normalize_key(ex).encode("utf-8")).hexdigest()[:16],
             "em": exact_match_score(pred, ex["response"]),
             "f1": f1_score(pred, ex["response"]),
+            "recall": token_recall(pred, ex["response"]),
+            "contains": answer_contained(pred, ex["response"]),
             "prediction": pred,
         })
     return out
