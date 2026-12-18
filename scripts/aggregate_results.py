@@ -1,0 +1,233 @@
+#!/usr/bin/env python
+"""Step 8: collect every results/*_eval.json and *_train.json into one comparison.
+
+Writes
+  results/summary.md    the tables for the README
+  results/summary.json  the same numbers, machine-readable
+  results/learn_forget.svg  learning (task F1 gain) against forgetting (MMLU change),
+                            the view used by Biderman et al. (TMLR 2024), "LoRA Learns
+                            Less and Forgets Less"
+
+Each run is compared with full fine-tuning (the reference) on the SAME test examples and
+MMLU questions: paired bootstrap for F1, exact McNemar for EM and MMLU, Holm-corrected over
+all runs. Runs evaluated before per-example scores were saved only get their averages and a
+Wilson interval; the table says so instead of guessing.
+
+No GPU or torch needed:  python scripts/aggregate_results.py [--results-dir results]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from src.evaluation.stats import holm, mcnemar_exact, paired_bootstrap, seed_summary, wilson_ci  # noqa: E402
+
+REFERENCE = "full_finetune"
+BASELINE = "baseline"
+SEED_RE = re.compile(r"_seed(\d+)$")
+
+
+def group_name(run_name: str) -> str:
+    return SEED_RE.sub("", run_name)
+
+
+def load_runs(results_dir: Path) -> dict[str, list[dict]]:
+    """{group: [run, ...]} where run = {"name", "eval", "train" (or None)}."""
+    groups: dict[str, list[dict]] = {}
+    for f in sorted(results_dir.glob("*_eval.json")):
+        name = f.name[: -len("_eval.json")]
+        ev = json.loads(f.read_text())
+        tr_path = results_dir / f"{name}_train.json"
+        tr = json.loads(tr_path.read_text()) if tr_path.exists() else None
+        groups.setdefault(group_name(name), []).append({"name": name, "eval": ev, "train": tr})
+    return groups
+
+
+def _pct(x: float | None, signed: bool = False) -> str:
+    if x is None:
+        return "—"
+    return f"{100 * x:+.2f}" if signed else f"{100 * x:.2f}"
+
+
+def _p(x: float | None) -> str:
+    if x is None:
+        return "—"
+    return "<0.001" if x < 0.001 else f"{x:.3f}"
+
+
+def _per_example(run: dict) -> dict[str, dict] | None:
+    rows = run["eval"].get("per_example")
+    return {r["id"]: r for r in rows} if rows else None
+
+
+def _per_question(run: dict) -> list[int] | None:
+    return run["eval"].get("mmlu", {}).get("per_question")
+
+
+def compare(ref: dict, other: dict) -> dict:
+    """Paired comparison of one run against the reference run."""
+    out: dict = {}
+    a, b = _per_example(ref), _per_example(other)
+    if a and b:
+        ids = sorted(set(a) & set(b))
+        out["f1"] = paired_bootstrap([a[i]["f1"] for i in ids], [b[i]["f1"] for i in ids])
+        out["em"] = mcnemar_exact([int(a[i]["em"]) for i in ids], [int(b[i]["em"]) for i in ids])
+    qa, qb = _per_question(ref), _per_question(other)
+    if qa and qb and len(qa) == len(qb):
+        out["mmlu"] = mcnemar_exact(qa, qb)
+    return out
+
+
+def summarise(groups: dict[str, list[dict]]) -> dict:
+    base_mmlu = None
+    if BASELINE in groups:
+        base_mmlu = groups[BASELINE][0]["eval"]["mmlu"]["accuracy"]
+    base_f1 = groups[BASELINE][0]["eval"]["task_metrics"]["f1"] if BASELINE in groups else None
+
+    rows = {}
+    for g, runs in groups.items():
+        f1s = [r["eval"]["task_metrics"]["f1"] for r in runs if "task_metrics" in r["eval"]]
+        ems = [r["eval"]["task_metrics"]["em"] for r in runs if "task_metrics" in r["eval"]]
+        mm = [r["eval"]["mmlu"]["accuracy"] for r in runs]
+        n_mmlu = runs[0]["eval"]["mmlu"]["n"]
+        first_tr = runs[0]["train"] or {}
+        row = {
+            "runs": [r["name"] for r in runs],
+            "f1": seed_summary(f1s) if f1s else None,
+            "em": seed_summary(ems) if ems else None,
+            "mmlu": seed_summary(mm),
+            "mmlu_wilson": wilson_ci(round(mm[0] * n_mmlu), n_mmlu),
+            "n_test": runs[0]["eval"].get("task_metrics", {}).get("n"),
+            "learning": (f1s[0] - base_f1) if (f1s and base_f1 is not None) else None,
+            "forgetting": (mm[0] - base_mmlu) if base_mmlu is not None else None,
+            "train_hours": first_tr.get("wall_clock_seconds", 0) / 3600 if first_tr else None,
+            "peak_memory_gb": (first_tr.get("peak_memory_mb") or 0) / 1000 if first_tr.get("peak_memory_mb") else None,
+            "trainable_params": first_tr.get("trainable_params"),
+            "adapter": (first_tr.get("adapter") or {}).get("variant"),
+            "has_per_example": bool(_per_example(runs[0])),
+        }
+        rows[g] = row
+
+    comparisons: dict[str, dict] = {}
+    if REFERENCE in groups:
+        ref = groups[REFERENCE][0]
+        for g, runs in groups.items():
+            if g == REFERENCE:
+                continue
+            comparisons[g] = compare(ref, runs[0])
+        for metric in ("f1", "em", "mmlu"):
+            adj = holm({g: c[metric]["p_value"] for g, c in comparisons.items() if metric in c})
+            for g, p in adj.items():
+                comparisons[g][metric]["p_holm"] = p
+    return {"rows": rows, "comparisons": comparisons, "reference": REFERENCE, "baseline": BASELINE}
+
+
+def _order(names) -> list[str]:
+    first = [n for n in (BASELINE, REFERENCE) if n in names]
+    return first + sorted(n for n in names if n not in first)
+
+
+def render_markdown(s: dict) -> str:
+    rows, comps = s["rows"], s["comparisons"]
+    L = ["## Results by run", "",
+         "| Run | Task F1 % | Task EM % | MMLU % [95% CI] | F1 gain vs baseline (pts) | MMLU change vs baseline (pts) "
+         "| Seeds | Train time (h) | Peak GPU memory (GB) | Trainable params |",
+         "|---|---|---|---|---|---|---|---|---|---|"]
+    for g in _order(rows):
+        r = rows[g]
+
+        def m(stat):
+            if not stat:
+                return "—"
+            if stat["n_seeds"] > 1:
+                return f"{100 * stat['mean']:.2f} ± {100 * stat['std']:.2f}"
+            return f"{100 * stat['mean']:.2f}"
+
+        lo, hi = r["mmlu_wilson"]
+        hours = "—" if r["train_hours"] is None else f"{r['train_hours']:.2f}"
+        mem = "—" if r["peak_memory_gb"] is None else f"{r['peak_memory_gb']:.1f}"
+        params = "—" if r["trainable_params"] is None else f"{r['trainable_params']:,}"
+        learn = "—" if g == BASELINE else _pct(r["learning"], True)
+        forget = "—" if g == BASELINE else _pct(r["forgetting"], True)
+        L.append(
+            f"| {g} | {m(r['f1'])} | {m(r['em'])} | {m(r['mmlu'])} [{100 * lo:.1f}–{100 * hi:.1f}] | "
+            f"{learn} | {forget} | {len(r['runs'])} | {hours} | {mem} | {params} |"
+        )
+    L += ["", "MMLU intervals are Wilson 95% intervals for one run. ± is the standard deviation over seeds.", ""]
+    if comps:
+        L += [f"## Paired comparison with {s['reference']} (same test examples and MMLU questions)", "",
+              "| Run | Δ F1 (pts) [95% CI] | p (Holm) | Δ EM (pts) | p (Holm) | Δ MMLU (pts) | p (Holm) |",
+              "|---|---|---|---|---|---|---|"]
+        for g in _order(comps):
+            c = comps[g]
+            f1 = c.get("f1")
+            em = c.get("em")
+            mm = c.get("mmlu")
+            L.append(
+                f"| {g} | "
+                + (f"{_pct(f1['diff'], True)} [{_pct(f1['ci_low'], True)}, {_pct(f1['ci_high'], True)}] | "
+                   f"{_p(f1.get('p_holm'))} | " if f1 else "needs re-evaluation with per-example scores | — | ")
+                + (f"{_pct(em['diff'], True)} | {_p(em.get('p_holm'))} | " if em else "— | — | ")
+                + (f"{_pct(mm['diff'], True)} | {_p(mm.get('p_holm'))} |" if mm else "— | — |")
+            )
+        L += ["", "Δ = run minus reference. F1: paired bootstrap (10,000 resamples). EM and MMLU: exact McNemar. "
+                  "p-values are Holm-corrected over all runs compared with the reference.", ""]
+    missing = [g for g, r in rows.items() if not r["has_per_example"]]
+    if missing:
+        L += [f"Evaluated before per-example scores were saved (re-run scripts/evaluate.py to enable paired "
+              f"tests): {', '.join(_order(missing))}."]
+    return "\n".join(L) + "\n"
+
+
+def render_svg(s: dict, width: int = 560, height: int = 400) -> str:
+    """Scatter of learning (x) against forgetting (y), one labelled point per run."""
+    pts = [(g, r["learning"], r["forgetting"]) for g, r in s["rows"].items()
+           if g != BASELINE and r["learning"] is not None and r["forgetting"] is not None]
+    pad = 60
+    xs = [0.0] + [x for _, x, _ in pts]
+    ys = [0.0] + [y for _, _, y in pts]
+    x0, x1 = min(xs) - 0.02, max(xs) + 0.05
+    y0, y1 = min(ys) - 0.05, max(ys) + 0.05
+
+    def sx(x):
+        return pad + (x - x0) / (x1 - x0) * (width - 2 * pad)
+
+    def sy(y):
+        return height - pad - (y - y0) / (y1 - y0) * (height - 2 * pad)
+
+    el = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" font-family="sans-serif" '
+          f'font-size="12">',
+          f'<rect width="{width}" height="{height}" fill="white"/>',
+          f'<line x1="{pad}" y1="{sy(0):.1f}" x2="{width - pad}" y2="{sy(0):.1f}" stroke="#999" stroke-dasharray="4"/>',
+          f'<line x1="{pad}" y1="{height - pad}" x2="{width - pad}" y2="{height - pad}" stroke="#333"/>',
+          f'<line x1="{pad}" y1="{pad}" x2="{pad}" y2="{height - pad}" stroke="#333"/>',
+          f'<text x="{width / 2}" y="{height - 20}" text-anchor="middle">Learning: task F1 gain over the base model (pts)</text>',
+          f'<text x="18" y="{height / 2}" text-anchor="middle" transform="rotate(-90 18 {height / 2})">'
+          f'Forgetting: MMLU change (pts)</text>']
+    for g, x, y in pts:
+        el.append(f'<circle cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="5" fill="#1f6feb"/>')
+        el.append(f'<text x="{sx(x) + 8:.1f}" y="{sy(y) - 6:.1f}">{g} ({100 * x:+.1f}, {100 * y:+.1f})</text>')
+    el.append("</svg>")
+    return "\n".join(el) + "\n"
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--results-dir", default="results")
+    args = ap.parse_args()
+    d = Path(args.results_dir)
+    s = summarise(load_runs(d))
+    (d / "summary.md").write_text(render_markdown(s))
+    (d / "summary.json").write_text(json.dumps(s, indent=2))
+    (d / "learn_forget.svg").write_text(render_svg(s))
+    print(render_markdown(s))
+
+
+if __name__ == "__main__":
+    main()

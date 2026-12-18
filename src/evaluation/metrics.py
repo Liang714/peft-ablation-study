@@ -66,3 +66,24 @@ def compute_em_f1(predictions: list[str], golds: list[str]) -> dict[str, float]:
         "f1": sum(f1s) / len(f1s),
         "n": len(predictions),
     }
+
+
+def per_example_scores(examples: list[dict], predictions: list[str]) -> list[dict]:
+    """One record per test example: an id, EM, F1 and the prediction itself.
+
+    The id is the example's normalized (instruction, context) key, so records from two runs
+    can be matched even if the test file is re-ordered.
+    """
+    import hashlib
+
+    from src.data.schema import normalize_key
+
+    out = []
+    for ex, pred in zip(examples, predictions, strict=True):
+        out.append({
+            "id": hashlib.sha1(normalize_key(ex).encode("utf-8")).hexdigest()[:16],
+            "em": exact_match_score(pred, ex["response"]),
+            "f1": f1_score(pred, ex["response"]),
+            "prediction": pred,
+        })
+    return out

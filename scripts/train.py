@@ -23,7 +23,7 @@ import json
 import logging
 from pathlib import Path
 
-from src.config import load_config
+from src.config import load_config, with_seed
 from src.logging_setup import setup_logging
 from src.seed import set_seed
 from src.tracking import log_run
@@ -35,6 +35,12 @@ logger = logging.getLogger(__name__)
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train one run under the fixed compute budget.")
     parser.add_argument("--config", required=True, help="Path to configs/<method>.yaml")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Run again with another seed. Results go to results/<run_name>_seed<k>_*.json, so seeds never overwrite each other.",
+    )
     parser.add_argument(
         "--dry-run-max-steps",
         type=int,
@@ -49,7 +55,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     setup_logging()
     args = parse_args()
-    cfg = load_config(args.config)
+    cfg = with_seed(load_config(args.config), args.seed)
     set_seed(cfg.seed)
 
     logger.info("Starting training: run_name=%s method=%s", cfg.run_name, cfg.training.method)

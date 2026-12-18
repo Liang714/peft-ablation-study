@@ -1,0 +1,24 @@
+# rsLoRA (Kalajdzievski, 2023, arXiv 2312.03732) at rank 32. Plain LoRA scales the update
+# by alpha/r, which shrinks learning as the rank grows; rsLoRA uses alpha/sqrt(r).
+# Compare with lora_rank32 (same r, alpha, targets, learning rate).
+# Note the effective scale here is 64/sqrt(32) = 11.3 vs 64/32 = 2 for lora_rank32.
+
+run_name: "rslora_rank32"
+
+training:
+  method: "lora"
+  learning_rate: 2.0e-4
+  # Same batch split as every other run (effective batch 16), so the token budget is identical.
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+
+lora:
+  enabled: true
+  r: 32
+  alpha: 64
+  dropout: 0.05
+  target_modules: ["q_proj", "k_proj", "v_proj", "o_proj"]
+  use_rslora: true
+
+quantization:
+  enabled: false

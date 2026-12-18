@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="400" font-family="sans-serif" font-size="12">
+<rect width="560" height="400" fill="white"/>
+<line x1="60" y1="248.7" x2="500" y2="248.7" stroke="#999" stroke-dasharray="4"/>
+<line x1="60" y1="340" x2="500" y2="340" stroke="#333"/>
+<line x1="60" y1="60" x2="60" y2="340" stroke="#333"/>
+<text x="280.0" y="380" text-anchor="middle">Learning: task F1 gain over the base model (pts)</text>
+<text x="18" y="200.0" text-anchor="middle" transform="rotate(-90 18 200.0)">Forgetting: MMLU change (pts)</text>
+<circle cx="423.8" cy="151.3" r="5" fill="#1f6feb"/>
+<text x="431.8" y="145.3">full_finetune (+21.9, +5.3)</text>
+</svg>

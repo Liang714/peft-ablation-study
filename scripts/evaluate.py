@@ -20,10 +20,10 @@ import logging
 import time
 from pathlib import Path
 
-from src.config import load_config
+from src.config import load_config, with_seed
 from src.evaluation.forgetting import evaluate_mmlu, load_mmlu_subset
 from src.evaluation.generate import generate_responses
-from src.evaluation.metrics import compute_em_f1
+from src.evaluation.metrics import compute_em_f1, per_example_scores
 from src.logging_setup import setup_logging
 from src.models.loader import load_model_and_tokenizer
 from src.seed import set_seed
@@ -35,6 +35,12 @@ logger = logging.getLogger(__name__)
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Evaluate a checkpoint (or the base model) on task + forgetting benchmarks.")
     parser.add_argument("--config", required=True, help="Path to configs/<method>.yaml")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Run again with another seed. Results go to results/<run_name>_seed<k>_*.json, so seeds never overwrite each other.",
+    )
     parser.add_argument("--checkpoint", default=None, help="Path to a trained checkpoint; omit to evaluate the base model (baseline).")
     parser.add_argument(
         "--run-name",
@@ -57,7 +63,7 @@ def _load_jsonl(path: str | Path) -> list[dict]:
 def main() -> None:
     setup_logging()
     args = parse_args()
-    cfg = load_config(args.config)
+    cfg = with_seed(load_config(args.config), args.seed)
     set_seed(cfg.seed)
 
     run_name = args.run_name or ("baseline" if args.checkpoint is None else cfg.run_name)
@@ -85,6 +91,9 @@ def main() -> None:
         metrics["task_eval_seconds"] = task_eval_seconds
         results["task_metrics"] = task_metrics
         results["task_eval_seconds"] = task_eval_seconds
+        # Per-example scores, so two runs can be compared on the same examples (paired bootstrap
+        # in scripts/aggregate_results.py) instead of only by their averages.
+        results["per_example"] = per_example_scores(test_examples, predictions)
         # Keep a few example predictions for qualitative sanity-checking (not just aggregate numbers).
         results["sample_predictions"] = [
             {"instruction": ex["instruction"], "gold": ex["response"], "prediction": pred}

@@ -1,0 +1,24 @@
+# PiSSA (Meng et al., NeurIPS 2024, arXiv 2404.02948) at rank 16. The adapter starts from
+# the top-16 singular vectors of each target weight (fast randomized SVD, 4 iterations),
+# and the frozen base keeps the residual. Same r, alpha, targets and learning rate as
+# lora_rank16, so the only difference is the initialisation.
+
+run_name: "pissa_rank16"
+
+training:
+  method: "lora"
+  learning_rate: 2.0e-4
+  # Same batch split as every other run (effective batch 16), so the token budget is identical.
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+
+lora:
+  enabled: true
+  r: 16
+  alpha: 16   # PiSSA keeps scaling = 1 (alpha = r) so the initial adapter reproduces the weights exactly
+  dropout: 0.0  # the PiSSA paper and peft examples use no dropout
+  target_modules: ["q_proj", "k_proj", "v_proj", "o_proj"]
+  init_lora_weights: "pissa_niter_4"
+
+quantization:
+  enabled: false

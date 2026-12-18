@@ -110,6 +110,7 @@ def evaluate_mmlu(model, tokenizer, device: str, examples: list[dict], batch_siz
 
     per_subject: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # [correct, total]
     n_correct = 0
+    per_question: list[int] = []  # 1/0 in the order of the cached subset, for paired tests across runs
 
     for start in range(0, len(examples), batch_size):
         batch = examples[start : start + batch_size]
@@ -132,6 +133,7 @@ def evaluate_mmlu(model, tokenizer, device: str, examples: list[dict], batch_siz
             pred = scores.index(max(scores))
             is_correct = pred == ex["answer"]
             n_correct += int(is_correct)
+            per_question.append(int(is_correct))
             per_subject[ex["subject"]][0] += int(is_correct)
             per_subject[ex["subject"]][1] += 1
 
@@ -141,4 +143,5 @@ def evaluate_mmlu(model, tokenizer, device: str, examples: list[dict], batch_siz
         "accuracy": n_correct / len(examples),
         "n": len(examples),
         "per_subject_accuracy": {s: c / t for s, (c, t) in per_subject.items()},
+        "per_question": per_question,
     }
